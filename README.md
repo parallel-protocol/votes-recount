@@ -68,9 +68,12 @@ proposals also read other chains:
 Without a node for a chain the proposal needs, its voting power is not recomputed: the archived
 voting power is counted, and the report says so.
 
-Public endpoints that serve historical state, rate-limited: `https://eth.drpc.org`,
-`https://mainnet.base.org`, `https://polygon.drpc.org`, `https://rpc.soniclabs.com`,
-`https://rpcapi.fantom.network`. The `publicnode` endpoints do not.
+Public endpoints, all rate-limited. On 1 December 2026, a recent vote was recounted in full with
+`https://eth-mainnet.public.blastapi.io` or `https://rpc.mevblocker.io` for Ethereum, and
+`https://mainnet.base.org` for Base. On Ethereum, `https://eth.drpc.org` hit its rate limit before
+the end, the `publicnode` endpoints do not serve historical state, and `https://1rpc.io/eth` is
+closed. For the older chains, these serve historical state: `https://polygon.drpc.org`,
+`https://rpc.soniclabs.com`, `https://rpcapi.fantom.network`.
 
 Proposals before June 2025 that counted delegations rebuild them from the logs of Snapshot's
 DelegateRegistry since its deployment, on Ethereum, Polygon and Fantom. A node that answers wide
@@ -84,6 +87,11 @@ answers, which takes longer.
    - Ballots cast on Parallel: the signed message is rebuilt from the archived fields, so a field
      changed after signing does not match its signature. A contract signature (a Safe) is checked
      on chain at the block the api recorded, since a Safe's owners change over time.
+   - Content a moderator removed because the law requires it: the archive keeps the keccak256 of
+     each removed text, which is what EIP-712 signs for a string, and the message is rebuilt with
+     it in place of the text. Its signature, choice and every other field are checked
+     as before; only the text is gone. Such an archive is version 2, and lists the signed removal
+     with its reason. An older release of this recount refuses it.
    - Ballots imported from Snapshot: under Snapshot's own EIP-712 domain and the message types its
      sequencer accepted, or the `personal_sign` message of a 2021-2022 vote. The signed content must
      be the archived ballot (voter, proposal, choice, time, space). A contract signature is checked

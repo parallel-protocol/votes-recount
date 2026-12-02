@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, ExecutionRevertedError, createPublicClient, erc20Abi, formatUnits, hashMessage, hashTypedData, http, isAddress, isAddressEqual, isErc6492Signature, isHash, isHex, parseAbi, parseAbiItem, recoverAddress, sha256, stringToHex, toHex, verifyMessage, zeroAddress } from "viem";
+import { AbiDecodingDataSizeTooSmallError, BaseError, ContractFunctionRevertedError, ContractFunctionZeroDataError, concat, createPublicClient, domainSeparator, encodeAbiParameters, erc20Abi, formatUnits, hashMessage, hashTypedData, http, isAddress, isAddressEqual, isErc6492Signature, isErc8010Signature, isHash, isHex, keccak256, parseAbi, parseAbiItem, recoverAddress, sha256, stringToHex, toHex, verifyMessage } from "viem";
 import { arbitrum, arbitrumSepolia, base, fantom, mainnet, optimism, polygon, sepolia, sonic } from "viem/chains";
 import { normalize } from "viem/ens";
 import { z } from "zod";
@@ -587,6 +587,53 @@ function envelopeStateOf({ envelopeStatus, signedMessage, signature }) {
 }
 
 //#endregion
+//#region src/messages/redacted-message-id.ts
+/** What EIP-712 signs for a string: the keccak256 of its UTF-8 bytes. */
+function textHash(text) {
+	return keccak256(toHex(text));
+}
+/**
+* A field as EIP-712 encodes it: a string is its hash and an array of strings the hash of their
+* hashes, so a redaction gives the same bytes as the text it stands for.
+*/
+function encodedField({ type }, value, redacted) {
+	if (type === "string") return {
+		type: "bytes32",
+		value: typeof redacted === "string" ? redacted : textHash(String(value))
+	};
+	if (type === "string[]") {
+		const hashes = Array.isArray(redacted) ? redacted : value.map(textHash);
+		return {
+			type: "bytes32",
+			value: keccak256(concat([...hashes]))
+		};
+	}
+	return {
+		type,
+		value
+	};
+}
+/**
+* The id of a proposal or a ballot, its EIP-712 digest, rebuilt with the hash of each text a
+* moderator removed in place of the text: the same id as before the removal, so the signature still
+* verifies and every field left binds as it did. Without redactions it is `voteMessageId`.
+* Proposals and ballots have no nested struct, which this encoder relies on.
+*/
+function redactedMessageId(typedData, redactions) {
+	const fields = typedData.primaryType === "Proposal" ? typedData.types.Proposal : typedData.types.Ballot;
+	const message = typedData.message;
+	const removed = redactions ?? {};
+	const typeHash = textHash(`${typedData.primaryType}(${fields.map(({ name, type }) => `${type} ${name}`).join(",")})`);
+	const encoded = fields.map((field) => encodedField(field, message[field.name], removed[field.name]));
+	const structHash = keccak256(encodeAbiParameters([{ type: "bytes32" }, ...encoded.map(({ type }) => ({ type }))], [typeHash, ...encoded.map(({ value }) => value)]));
+	return keccak256(concat([
+		"0x1901",
+		domainSeparator({ domain: typedData.domain }),
+		structHash
+	]));
+}
+
+//#endregion
 //#region src/messages/vote-messages.types.ts
 const VOTE_ENVIRONMENTS = [
 	"production",
@@ -721,14 +768,6 @@ function buildBallotTypedData(domain, ballot) {
 		}
 	};
 }
-/**
-* The id of a proposal or a ballot: the EIP-712 digest of its typed data. The signature is left
-* out, so another encoding of the same signature (malleability, a Safe's) is the same message.
-*/
-function voteMessageId(typedData) {
-	/** viem infers the message type from one definition at a time, hence one call per primary type. */
-	return typedData.primaryType === "Proposal" ? hashTypedData(typedData) : hashTypedData(typedData);
-}
 
 //#endregion
 //#region src/recount/parallel-envelopes.ts
@@ -760,13 +799,22 @@ const UNREADABLE = {
 const ofId = (id, digest) => digest.toLowerCase() === id.toLowerCase() ? { hash: digest } : { problem: "id-mismatch" };
 /**
 * What the author of a proposal of ours signed, rebuilt from the archived fields with
-* `buildProposalTypedData` under the domain of its envelope; only the signing time comes from the
-* envelope, since the archive does not carry it otherwise. `domain` is that domain, which its
-* ballots must share.
+* `buildProposalTypedData` under the domain of its envelope, and the hashes of the texts a moderator
+* removed in their place; only the signing time comes from the envelope, since the archive does not
+* carry it otherwise. `domain` is that domain, which its ballots must share.
 */
 function parallelProposalContent(proposal) {
 	const envelope = readEnvelope(proposal.signedMessage);
 	if (!envelope || envelope.timestamp === void 0) return UNREADABLE;
+	/**
+	* The choices' hashes stand for the signed choices: the tally counts the archived ones, so both
+	* must be as many.
+	*/
+	const { redactions } = proposal;
+	if (redactions && redactions.choices.length !== proposal.choices.length) return {
+		content: { problem: "content-mismatch" },
+		domain: envelope.domain
+	};
 	const typedData = buildProposalTypedData(envelope.domain, {
 		author: proposal.author,
 		timestamp: envelope.timestamp,
@@ -779,13 +827,14 @@ function parallelProposalContent(proposal) {
 		end: toUnixSeconds(proposal.end)
 	});
 	return {
-		content: ofId(proposal.id, voteMessageId(typedData)),
+		content: ofId(proposal.id, redactedMessageId(typedData, proposal.redactions)),
 		domain: envelope.domain
 	};
 }
 /**
 * What the voter of a ballot of ours signed, rebuilt from the archived fields with
-* `buildBallotTypedData`. Its envelope must carry `domain`, the proposal's, when it is known.
+* `buildBallotTypedData`, and the hash of its reason when a moderator removed it. Its envelope must
+* carry `domain`, the proposal's, when it is known.
 */
 function parallelBallotContent(ballot, proposalId, domain) {
 	const envelope = readEnvelope(ballot.signedMessage);
@@ -799,7 +848,7 @@ function parallelBallotContent(ballot, proposalId, domain) {
 		timestamp: toUnixSeconds(ballot.signedTimestamp),
 		voter: ballot.voter
 	});
-	return ofId(ballot.id, voteMessageId(typedData));
+	return ofId(ballot.id, redactedMessageId(typedData, ballot.redactions));
 }
 
 //#endregion
@@ -874,8 +923,12 @@ const MULTICALL_BATCH_BYTES = 32768;
 //#endregion
 //#region src/voting-power/read-voting-power-inputs.ts
 const VOTES_ABI = parseAbi(["function getPastVotes(address account, uint256 timepoint) view returns (uint256)"]);
-const BALANCER_POOL_ABI = parseAbi(["function getTokens() view returns (address[] tokens)"]);
-const BALANCER_ROUTER_ABI = parseAbi(["function queryRemoveLiquidityProportional(address pool, uint256 exactBptAmountIn, address sender, bytes userData) returns (uint256[] amountsOut)"]);
+/**
+* Balancer V3's Vault, at one address on every chain. It keeps answering a pool's balances and BPT
+* supply once the pool is paused, when the router's queries revert with `PoolPaused(address)`.
+*/
+const BALANCER_V3_VAULT = "0xbA1333333333a1BA1108E8412f11850A5C319bA9";
+const BALANCER_VAULT_ABI = parseAbi(["function getPoolTokenInfo(address pool) view returns (address[] tokens, (uint8 tokenType, address rateProvider, bool paysYieldFees)[] tokenInfo, uint256[] balancesRaw, uint256[] lastBalancesLiveScaled18)", "function totalSupply(address token) view returns (uint256)"]);
 /** Some voting power sources could not be read: their ids, in the order they were asked. */
 var UnreadableVotingPowerSourcesError = class extends Error {
 	sourceIds;
@@ -983,28 +1036,32 @@ async function pastVotes(client, token, voters, block) {
 		batchSize: MULTICALL_BATCH_BYTES
 	});
 }
+/**
+* The PRL one BPT of the pool gives back: the pool's raw PRL balance times one BPT over the BPT
+* supply, rounded down. It is Balancer's proportional exit, as `queryRemoveLiquidityProportional`
+* answers it, only for a pool with no hook and standard tokens without a rate provider, which the
+* sPRL2 pools are; a pool with an exit hook or a rate-provider token would need the router again.
+*/
 async function prlForOneBpt(client, source, block) {
-	const [tokens, { result: amountsOut }] = await Promise.all([client.readContract({
-		address: source.balancerPool,
-		abi: BALANCER_POOL_ABI,
-		functionName: "getTokens"
-	}), client.simulateContract({
-		address: source.balancerRouter,
-		abi: BALANCER_ROUTER_ABI,
-		functionName: "queryRemoveLiquidityProportional",
-		args: [
-			source.balancerPool,
-			10n ** BigInt(source.sPRL2.decimals),
-			zeroAddress,
-			"0x"
-		],
+	const pool = {
+		address: BALANCER_V3_VAULT,
+		abi: BALANCER_VAULT_ABI,
+		args: [source.balancerPool],
 		blockNumber: block.number
+	};
+	const [[tokens, , balances], bptSupply] = await Promise.all([client.readContract({
+		...pool,
+		functionName: "getPoolTokenInfo"
+	}), client.readContract({
+		...pool,
+		functionName: "totalSupply"
 	})]);
 	const prlIndex = tokens.findIndex((token) => isAddressEqual(token, source.prl.address));
 	if (prlIndex === -1) throw new Error(`Balancer pool ${source.balancerPool} does not hold PRL ${source.prl.address}`);
-	const prlOut = amountsOut[prlIndex];
-	if (prlOut === void 0) throw new Error(`Balancer router ${source.balancerRouter} returned no PRL amount at block ${block.number}`);
-	return prlOut;
+	const prlBalance = balances[prlIndex];
+	if (prlBalance === void 0) throw new Error(`Balancer Vault returned no PRL balance at block ${block.number} for pool ${source.balancerPool}`);
+	if (bptSupply === 0n) throw new Error(`Balancer pool ${source.balancerPool} has no BPT at block ${block.number}`);
+	return prlBalance * 10n ** BigInt(source.sPRL2.decimals) / bptSupply;
 }
 
 //#endregion
@@ -1706,9 +1763,19 @@ function snapshotProposalContent(proposal) {
 
 //#endregion
 //#region src/signatures/check-signed-hash.ts
-/** The EIP-1271 draft Safes before 1.3 answer, and Snapshot still tries after the final one. */
-const LEGACY_ABI = parseAbi(["function isValidSignature(bytes _data, bytes _signature) view returns (bytes4)"]);
-const LEGACY_MAGIC_VALUE = "0x20c13b0b";
+/**
+* A wallet's own answer to whether it signed a hash: EIP-1271 `isValidSignature(bytes32, bytes)`,
+* then the draft `isValidSignature(bytes, bytes)` that Safes before 1.3 answer and Snapshot still
+* tries after the final one.
+*/
+const EIP1271_METHOD = {
+	abi: parseAbi(["function isValidSignature(bytes32 _hash, bytes _signature) view returns (bytes4)"]),
+	magicValue: "0x1626ba7e"
+};
+const LEGACY_METHOD = {
+	abi: parseAbi(["function isValidSignature(bytes _data, bytes _signature) view returns (bytes4)"]),
+	magicValue: "0x20c13b0b"
+};
 async function recoversTo({ address, hash, signature }) {
 	try {
 		return isAddressEqual(await recoverAddress({
@@ -1720,51 +1787,75 @@ async function recoversTo({ address, hash, signature }) {
 	}
 }
 /**
-* A contract that refuses answers with a revert or nothing; anything else is the chain's failure.
+* What a node answers when the contract's own code fails, which every node answers alike at a given
+* block: a revert, an invalid opcode, running out of gas, a jump to an invalid destination, a stack
+* underflow or overflow (Geth's and Erigon's wording).
 */
-const isRefusal = (error) => error instanceof BaseError && error.walk((cause) => cause instanceof ContractFunctionRevertedError || cause instanceof ContractFunctionZeroDataError || cause instanceof ExecutionRevertedError) !== null;
-async function isLegacyValid(signed, at) {
+const CONTRACT_FAILURE = /execution reverted|invalid opcode|out of gas|invalid jump|stack underflow|stack overflow|stack limit reached/i;
+const hasRevertData = (cause) => cause instanceof ContractFunctionRevertedError && cause.raw !== void 0 && cause.raw !== "0x";
+const saysContractFailed = (cause) => cause instanceof ContractFunctionRevertedError && CONTRACT_FAILURE.test(cause.reason ?? "") || cause instanceof BaseError && CONTRACT_FAILURE.test(cause.details ?? "");
+/**
+* Whether a failed contract read is the contract's refusal rather than the chain's failure: a
+* revert with revert data, a node message for a failure of the contract's code
+* (`CONTRACT_FAILURE`), no code (no answer), or an answer of 1 to 31 bytes, which no ABI type
+* decodes from. Anything else is an outage: a network error, a timeout, a rate limit, a node
+* without the block's state, an internal error (`-32603`) that carries no revert data and does not
+* say it reverted. viem's `getContractError` turns any internal error into
+* `ContractFunctionRevertedError`, so that class alone does not tell.
+*/
+const isContractRefusal = (error) => error instanceof BaseError && error.walk((cause) => cause instanceof ContractFunctionZeroDataError || cause instanceof AbiDecodingDataSizeTooSmallError || hasRevertData(cause) || saysContractFailed(cause)) !== null;
+async function answersMagicValue(signed, at, method) {
 	try {
 		return await at.client.readContract({
 			address: signed.address,
-			abi: LEGACY_ABI,
+			abi: method.abi,
 			functionName: "isValidSignature",
 			args: [signed.hash, signed.signature],
 			blockNumber: at.blockNumber
-		}) === LEGACY_MAGIC_VALUE;
+		}) === method.magicValue;
 	} catch (error) {
-		if (isRefusal(error)) return false;
+		if (isContractRefusal(error)) return false;
 		throw error;
 	}
 }
 /**
-* viem's `verifyHash` runs the ERC-6492 validator, which asks EIP-1271 `isValidSignature(bytes32,
-* bytes)` of a deployed contract. Snapshot takes the validator's answer as final for a signature
-* wrapped for ERC-6492, and tries the legacy method only for the others.
+* A signature wrapped for ERC-6492 or ERC-8010 goes to viem's `verifyHash`, which runs the matching
+* validator: Snapshot takes the ERC-6492 validator's answer as final. viem reads a failed call of
+* either validator (a network error, a timeout, a node's error) as not valid, so for these
+* signatures an outage still reads as a refusal.
 *
-* Where we differ, on purpose: when the bytes32 method reverts with data, Snapshot refuses and
-* tries the legacy method only on "missing revert data"; we try the legacy method on any refusal.
-* A pass there is still the wallet validating the signature itself, so nothing unsigned gets in,
-* and the intake and the recount share this function, so they never disagree on a ballot.
+* Any other signature is asked of the wallet itself, EIP-1271 first, then the legacy method. Only a
+* refusal (`isContractRefusal`) moves on to the next method; any other failed call is an outage that
+* throws. Asking the wallet directly, as Snapshot does, differs from asking it through the ERC-6492
+* validator in two ways, both Snapshot's: the magic value is read from the first four bytes of the
+* answer whatever the padding after them, where the validator refuses a dirty padding, and the
+* caller is the zero address rather than the validator. The first can only accept more; a wallet
+* that answers by its caller answers as it does to Snapshot.
+*
+* Where we differ from Snapshot, on purpose: when the bytes32 method reverts with data, Snapshot
+* refuses and tries the legacy method only on "missing revert data"; we try the legacy method on
+* any refusal. A pass there is still the wallet validating the signature itself, so nothing
+* unsigned gets in, and the intake and the recount share this function, so they never disagree on
+* a ballot.
 */
 async function isContractValid(signed, at) {
-	const isValid = await at.client.verifyHash({
+	if (isErc6492Signature(signed.signature) || isErc8010Signature(signed.signature)) return at.client.verifyHash({
 		...signed,
 		blockNumber: at.blockNumber
 	});
-	if (isValid || isErc6492Signature(signed.signature)) return isValid;
-	return isLegacyValid(signed, at);
+	return await answersMagicValue(signed, at, EIP1271_METHOD) || answersMagicValue(signed, at, LEGACY_METHOD);
 }
 /**
 * Whether `address` signed `hash`, in Snapshot's order: recovered offline first (EOAs and EIP-7702
-* accounts), then, at each chain and block `contractChecks` yields in turn, EIP-1271 or ERC-6492,
-* then the legacy `isValidSignature(bytes, bytes)` of older wallets. `contractChecks` is only
-* iterated when the signature does not recover, so an EOA's signature costs no chain read, and it
-* stops at the first check that holds.
+* accounts), then, at each chain and block `contractChecks` yields in turn, the ERC-6492 or ERC-8010
+* validator for a signature wrapped for one, or else EIP-1271 then the legacy
+* `isValidSignature(bytes, bytes)` of older wallets. `contractChecks` is only iterated when the signature does not recover, so an
+* EOA's signature costs no chain read, and it stops at the first check that holds.
 *
 * `verifiedOn` is the chain and block of that check, `null` when the signature recovered.
 *
-* @throws when a chain cannot be read: an outage, never a verdict.
+* @throws when a chain cannot be read: an outage, never a verdict. Except for a signature wrapped for
+* ERC-6492 or ERC-8010: viem reads a failed call of their validator as not valid.
 */
 async function checkSignedHash(signed, contractChecks) {
 	if (await recoversTo(signed)) return {
@@ -2106,6 +2197,24 @@ const hex = z.custom(isHex, { error: "Invalid hex string" }).meta(HEX_JSON);
 const signature = z.custom(isHex, { error: "Invalid signature" }).meta(HEX_JSON);
 
 //#endregion
+//#region ../api-contract/src/votes-receipt.ts
+/**
+* The api's answer to an accepted proposal or ballot, apart from the intake's other shapes: the
+* public vote recount bundles this module, and must carry nothing else of the api.
+*/
+const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
+const bytes32 = z.custom((value) => typeof value === "string" && BYTES32.test(value), { error: "Invalid 32-byte id" }).meta({
+	type: "string",
+	pattern: BYTES32.source
+});
+const voteMessageResponseSchema = z.object({
+	id: bytes32,
+	kind: z.enum(["proposal", "ballot"]),
+	receivedAt: date,
+	receipt: signature
+});
+
+//#endregion
 //#region ../api-contract/src/votes-archive.ts
 /**
 * The documents a vote leaves on IPFS and the shapes they hold, apart from the routes' other I/O:
@@ -2159,6 +2268,19 @@ const voteResultsSchema = z.object({
 	isFinal: z.boolean()
 });
 const voteReferenceBlocksSchema = z.record(z.string(), z.number().int());
+/**
+* The keccak256 of each text a moderator removed from a proposal, what EIP-712 signs in place of a
+* string: a recount rebuilds the signed message from them without the text. Absent from a message
+* nothing was removed from, so its documents read as before.
+*/
+const voteProposalRedactionsSchema = z.object({
+	title: bytes32,
+	body: bytes32,
+	discussion: bytes32,
+	choices: z.array(bytes32)
+});
+/** The keccak256 of a ballot's reason a moderator removed, as `voteProposalRedactionsSchema`. */
+const voteBallotRedactionsSchema = z.object({ reason: bytes32 });
 const voteProposalRulesSchema = z.object({
 	strategies: z.array(z.json()),
 	threshold: z.number().nullable(),
@@ -2175,7 +2297,8 @@ const voteProposalResponseSchema = voteProposalSummarySchema.extend({
 	cid: z.string().nullable(),
 	envelopeStatus: voteEnvelopeStatusSchema,
 	archiveCid: z.string().nullable(),
-	results: voteResultsSchema.nullable()
+	results: voteResultsSchema.nullable(),
+	redactions: voteProposalRedactionsSchema.optional()
 });
 const votingPowerPartSchema = z.object({
 	strategy: z.string(),
@@ -2194,7 +2317,8 @@ const voteBallotSchema = z.object({
 	receivedAt: date,
 	cid: z.string().nullable(),
 	envelopeStatus: voteEnvelopeStatusSchema,
-	receipt: z.string().nullable()
+	receipt: z.string().nullable(),
+	redactions: voteBallotRedactionsSchema.optional()
 });
 const voteEnvelopeShape = {
 	signedMessage: z.json().nullable(),
@@ -2202,16 +2326,45 @@ const voteEnvelopeShape = {
 	verifiedChainId: z.number().int().nullable(),
 	verifiedAtBlock: bigint.nullable()
 };
+/** The actions on a proposal's state; a removal of content is recorded beside them. */
 const VOTE_MODERATION_KINDS = [
 	"hide",
 	"unhide",
 	"cancel"
 ];
-const voteModerationKindSchema = z.enum(VOTE_MODERATION_KINDS);
+z.enum(VOTE_MODERATION_KINDS);
+const voteModerationRecordKindSchema = z.enum([...VOTE_MODERATION_KINDS, "remove"]);
+/** What a moderator may remove: a proposal's text, a ballot's reason, an image of a proposal. */
+const VOTE_REMOVAL_TARGETS = [
+	"proposal",
+	"ballot",
+	"image"
+];
+/**
+* Why content was removed, from a closed list: a reason in free text could repeat the content it
+* removes, in a record that stays public.
+*/
+const VOTE_REMOVAL_REASONS = [
+	"illegal-content",
+	"personal-data",
+	"copyright",
+	"legal-order"
+];
+const voteRemovalReasonSchema = z.enum(VOTE_REMOVAL_REASONS);
+/**
+* A removal: the message id or image CID it targets, its reason, and the CIDs taken off our pinning
+* providers. Never the content.
+*/
+const voteRemovalSchema = z.object({
+	target: z.enum(VOTE_REMOVAL_TARGETS),
+	id: z.string(),
+	reason: voteRemovalReasonSchema,
+	cids: z.array(z.string())
+});
 const voteModerationActionSchema = z.object({
 	id: z.string(),
 	proposalId: z.string(),
-	kind: voteModerationKindSchema,
+	kind: voteModerationRecordKindSchema,
 	admin: address,
 	createdAt: date,
 	cid: z.string().nullable(),
@@ -2219,7 +2372,8 @@ const voteModerationActionSchema = z.object({
 		"pending",
 		"pinned",
 		"failed"
-	])
+	]),
+	removal: voteRemovalSchema.optional()
 });
 /**
 * The signed record of a moderation action, pinned alone and listed in the archive: the admin's
@@ -2230,7 +2384,8 @@ const voteModerationRecordSchema = voteModerationActionSchema.pick({
 	proposalId: true,
 	kind: true,
 	admin: true,
-	createdAt: true
+	createdAt: true,
+	removal: true
 }).extend({
 	message: z.string(),
 	signature
@@ -2242,32 +2397,19 @@ const voteArchivedModerationSchema = voteModerationRecordSchema.extend(voteModer
 /** Version of the documents pinned to IPFS (archive, envelopes, moderation records). */
 const VOTE_DOCUMENT_VERSION = 1;
 /**
+* Version of an archive that carries redactions: a recount that predates them refuses it, rather
+* than calling the signatures of the removed messages invalid.
+*/
+const VOTE_REDACTED_ARCHIVE_VERSION = 2;
+/**
 * Archives made before the moderation and version fields existed decode with no moderation
 * actions and version 1.
 */
 const voteArchiveResponseSchema = z.object({
-	version: z.literal(1).default(1),
+	version: z.union([z.literal(1), z.literal(2)]).default(1),
 	proposal: voteProposalResponseSchema.extend(voteEnvelopeShape),
 	ballots: z.array(voteBallotSchema.extend(voteEnvelopeShape)),
 	moderation: z.array(voteArchivedModerationSchema).default([])
-});
-
-//#endregion
-//#region ../api-contract/src/votes-receipt.ts
-/**
-* The api's answer to an accepted proposal or ballot, apart from the intake's other shapes: the
-* public vote recount bundles this module, and must carry nothing else of the api.
-*/
-const BYTES32 = /^0x[0-9a-fA-F]{64}$/;
-const bytes32 = z.custom((value) => typeof value === "string" && BYTES32.test(value), { error: "Invalid 32-byte id" }).meta({
-	type: "string",
-	pattern: BYTES32.source
-});
-const voteMessageResponseSchema = z.object({
-	id: bytes32,
-	kind: z.enum(["proposal", "ballot"]),
-	receivedAt: date,
-	receipt: signature
 });
 
 //#endregion
@@ -2283,7 +2425,8 @@ const voteDocumentPointerSchema = z.object({ cid: z.string() });
 /**
 * A closed vote in the index: where its archive is, how it ended, and the signed moderation records
 * that hid or canceled it. Pointers only: no title nor text, so the index never carries a hidden
-* proposal's content.
+* proposal's content. A removal of content is listed by the vote's archive, not here: a recount
+* that predates removals would refuse the whole index for one of them.
 */
 const votesIndexEntrySchema = z.object({
 	proposalId: z.string(),
@@ -2291,10 +2434,10 @@ const votesIndexEntrySchema = z.object({
 	isHidden: z.boolean(),
 	closedAt: date,
 	archive: voteDocumentPointerSchema,
-	moderation: z.array(voteModerationActionSchema.pick({
-		id: true,
-		kind: true
-	}).extend({ cid: z.string() }))
+	moderation: z.array(voteModerationActionSchema.pick({ id: true }).extend({
+		kind: z.enum(VOTE_MODERATION_KINDS),
+		cid: z.string()
+	}))
 });
 /**
 * The index of every closed vote, pinned to IPFS after each change and linked to the index before
