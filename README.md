@@ -98,13 +98,14 @@ answers, which takes longer.
      on Ethereum at the block of its time of receipt, then at the latest block.
 2. **Voting power.** Each voter's, read again from the chains with the strategies the proposal
    froze, as Snapshot read them:
-   - since June 2025, the Parallel voting power sources (sPRL, and PRL in sPRL2), including the
+   - since June 2025, the Parallel voting power sources (sPRL, and PRL in sPRL2: sPRL2V2 in its
+     Balancer pool, and since December 2026 sPRL2V3 in its FrontierFi pool), including the
      earlier sPRL contracts on Polygon and Sonic. The reference time is the archive's
      `referenceTimestamp`, or, for a proposal imported from Snapshot, the time of its Ethereum
      block. A chain listed in the archive's `referenceBlocks` is read at that block, any other
      chain at its last block at or before the reference time. The sPRL contracts count votes by
-     timestamp, so they are asked for the votes at that block's time; the PRL in the Balancer pool
-     is read at that block;
+     timestamp, so they are asked for the votes at that block's time; the PRL in each pool is
+     read from the Vault that holds it (Balancer's, or FrontierFi's) at that block;
    - before June 2025 (the Mimo era): MIMO and vMIMO balances on Ethereum, Polygon and Fantom, and
      delegations rebuilt from the events of Snapshot's DelegateRegistry
      (`0x469788fE6E9E9681C6ebF3bF78e7Fd26Fc015446`). As Snapshot did, Ethereum is read at the

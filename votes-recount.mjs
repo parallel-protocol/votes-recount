@@ -924,10 +924,9 @@ const MULTICALL_BATCH_BYTES = 32768;
 //#region src/voting-power/read-voting-power-inputs.ts
 const VOTES_ABI = parseAbi(["function getPastVotes(address account, uint256 timepoint) view returns (uint256)"]);
 /**
-* Balancer V3's Vault, at one address on every chain. It keeps answering a pool's balances and BPT
+* A Balancer v3 Vault (Balancer's own, or FrontierFi's) keeps answering a pool's balances and BPT
 * supply once the pool is paused, when the router's queries revert with `PoolPaused(address)`.
 */
-const BALANCER_V3_VAULT = "0xbA1333333333a1BA1108E8412f11850A5C319bA9";
 const BALANCER_VAULT_ABI = parseAbi(["function getPoolTokenInfo(address pool) view returns (address[] tokens, (uint8 tokenType, address rateProvider, bool paysYieldFees)[] tokenInfo, uint256[] balancesRaw, uint256[] lastBalancesLiveScaled18)", "function totalSupply(address token) view returns (uint256)"]);
 /** Some voting power sources could not be read: their ids, in the order they were asked. */
 var UnreadableVotingPowerSourcesError = class extends Error {
@@ -979,7 +978,7 @@ async function readEachSource(params) {
 	const { blockOf, settledBlocks } = blockFinder(params);
 	const outcomes = await Promise.allSettled(params.sources.map(async (source) => {
 		const client = clientOf$1(params, source.chainId);
-		return readSource(client, source, await blockOf(client, source.chainId), params.voters);
+		return readSource(client, source, await blockOf(client, source.chainId), params);
 	}));
 	return {
 		voters: [...params.voters],
@@ -996,7 +995,8 @@ async function readEachSource(params) {
 * need a client that serves historical state.
 *
 * A chain in `blocks` is read at that block instead: a proposal's reference blocks are frozen, so
-* they are not searched again for every voter.
+* they are not searched again for every voter. Likewise `prlPerBptCache`, when given, answers the
+* PRL for one BPT of each pool at its block, and runs the Vault read only when it does not hold it.
 *
 * @throws {UnreadableVotingPowerSourcesError} naming every source that could not be read: its chain
 * has no client, its pool does not hold PRL, a voter's votes do not read, or `timestamp` is not past
@@ -1012,12 +1012,14 @@ function clientOf$1(params, chainId) {
 	if (!client) throw new Error(`No client for chain ${chainId}`);
 	return client;
 }
-async function readSource(client, source, block, voters) {
+/** Without a cache, the PRL for one BPT is read from the Vault every time. */
+const readThrough = (_source, _block, read) => read();
+async function readSource(client, source, block, { voters, prlPerBptCache = readThrough }) {
 	if (source.strategy === "erc20-votes") return {
 		strategy: "erc20-votes",
 		votes: await pastVotes(client, source.token.address, voters, block)
 	};
-	const [bptVotes, prlPerBpt] = await Promise.all([pastVotes(client, source.sPRL2.address, voters, block), prlForOneBpt(client, source, block)]);
+	const [bptVotes, prlPerBpt] = await Promise.all([pastVotes(client, source.sPRL2.address, voters, block), prlPerBptCache(source, block, () => prlForOneBpt(client, source, block))]);
 	return {
 		strategy: "prl-in-sprl2-balance",
 		bptVotes,
@@ -1037,14 +1039,15 @@ async function pastVotes(client, token, voters, block) {
 	});
 }
 /**
-* The PRL one BPT of the pool gives back: the pool's raw PRL balance times one BPT over the BPT
-* supply, rounded down. It is Balancer's proportional exit, as `queryRemoveLiquidityProportional`
-* answers it, only for a pool with no hook and standard tokens without a rate provider, which the
-* sPRL2 pools are; a pool with an exit hook or a rate-provider token would need the router again.
+* The PRL one BPT of the pool gives back, read from the Vault its source names: the pool's raw PRL
+* balance times one BPT over the BPT supply, rounded down. It is Balancer's proportional exit, as
+* `queryRemoveLiquidityProportional` answers it, only for a pool with no hook and standard tokens
+* without a rate provider, which the sPRL2V2 and sPRL2V3 pools are; a pool with an exit hook or a
+* rate-provider token would need the router again.
 */
 async function prlForOneBpt(client, source, block) {
 	const pool = {
-		address: BALANCER_V3_VAULT,
+		address: source.balancerVault,
 		abi: BALANCER_VAULT_ABI,
 		args: [source.balancerPool],
 		blockNumber: block.number
@@ -1057,10 +1060,10 @@ async function prlForOneBpt(client, source, block) {
 		functionName: "totalSupply"
 	})]);
 	const prlIndex = tokens.findIndex((token) => isAddressEqual(token, source.prl.address));
-	if (prlIndex === -1) throw new Error(`Balancer pool ${source.balancerPool} does not hold PRL ${source.prl.address}`);
+	if (prlIndex === -1) throw new Error(`Pool ${source.balancerPool} does not hold PRL ${source.prl.address}`);
 	const prlBalance = balances[prlIndex];
-	if (prlBalance === void 0) throw new Error(`Balancer Vault returned no PRL balance at block ${block.number} for pool ${source.balancerPool}`);
-	if (bptSupply === 0n) throw new Error(`Balancer pool ${source.balancerPool} has no BPT at block ${block.number}`);
+	if (prlBalance === void 0) throw new Error(`Vault ${source.balancerVault} returned no PRL balance at block ${block.number} for pool ${source.balancerPool}`);
+	if (bptSupply === 0n) throw new Error(`Pool ${source.balancerPool} has no BPT at block ${block.number}`);
 	return prlBalance * 10n ** BigInt(source.sPRL2.decimals) / bptSupply;
 }
 
@@ -1177,11 +1180,46 @@ const BALANCER_V3_ROUTER_ADDRESS = createAddressMap({
 	[mainnet.id]: "0x5C6fb490BDFD3246EB0bB062c168DeCAF4bD9FDd",
 	[base.id]: "0x3f170631ed9821Ca51A59D996aB095162438DC10"
 });
+/** sPRL2V3: sPRL2V2's vault on FrontierFi's 80PRL/20WETH pool, where sPRL2V2 positions migrate. */
+const SPRL2V3_ADDRESS = createAddressMap({
+	[mainnet.id]: "0x01a39e8cacE754F9609Ce823526f2670cbA53534",
+	[base.id]: "0xcbda8d83a5BC4fBf2bf939CaB3Cdb11dB8D31c52"
+});
+/** The FrontierFi 80PRL/20WETH pool sPRL2V3 stakes into; its BPT is 1:1 with sPRL2V3 shares. */
+const SPRL2V3_BPT_ADDRESS = createAddressMap({
+	[mainnet.id]: "0xbF596e932c2476165264b211eF8D6f4574a9a1A6",
+	[base.id]: "0x4D81A370dDFc086274f7F73738dBf0CAfAa6ee4c"
+});
+/** Balancer v3's Vault, which holds the sPRL2V2 pools, at one address on every chain. */
+const BALANCER_V3_VAULT_ADDRESS = "0xbA1333333333a1BA1108E8412f11850A5C319bA9";
+/** FrontierFi's Vault, a Balancer v3 Vault that holds the sPRL2V3 pools, at one address on every chain. */
+const FRONTIER_VAULT_ADDRESS = "0xFF00009C1A83Ec25434522ef355b99e9a70000FF";
+/** FrontierFi's Router, which sPRL2V3 joins and exits its pool through. */
+const FRONTIER_ROUTER_ADDRESS = createAddressMap({
+	[mainnet.id]: "0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B",
+	[base.id]: "0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B"
+});
 
 //#endregion
 //#region src/voting-power/parallel-voting-power-sources.ts
 const SPRL2_MULTIPLIER = 2.5;
-function prlInSprl2(id, chainId) {
+/** An sPRL2 vault and the Balancer v3 pool, router and Vault its shares are 1:1 with. */
+const SPRL2_VAULTS = {
+	sPRL2V2: {
+		sPRL2: SPRL2V2_ADDRESS,
+		pool: BPT_ADDRESS,
+		router: BALANCER_V3_ROUTER_ADDRESS,
+		balancerVault: BALANCER_V3_VAULT_ADDRESS
+	},
+	sPRL2V3: {
+		sPRL2: SPRL2V3_ADDRESS,
+		pool: SPRL2V3_BPT_ADDRESS,
+		router: FRONTIER_ROUTER_ADDRESS,
+		balancerVault: FRONTIER_VAULT_ADDRESS
+	}
+};
+function prlInSprl2(id, chainId, vault) {
+	const contracts = SPRL2_VAULTS[vault];
 	return {
 		id,
 		strategy: "prl-in-sprl2-balance",
@@ -1191,20 +1229,21 @@ function prlInSprl2(id, chainId) {
 			decimals: 18
 		},
 		sPRL2: {
-			address: SPRL2V2_ADDRESS[chainId],
+			address: contracts.sPRL2[chainId],
 			decimals: 18
 		},
-		balancerPool: BPT_ADDRESS[chainId],
-		balancerRouter: BALANCER_V3_ROUTER_ADDRESS[chainId],
+		balancerPool: contracts.pool[chainId],
+		balancerRouter: contracts.router[chainId],
+		balancerVault: contracts.balancerVault,
 		multiplier: SPRL2_MULTIPLIER
 	};
 }
 /**
-* The voting power sources of Parallel governance, in the order of the strategies of the Snapshot
-* space `parallel-protocol.eth`: sPRL votes on Ethereum and Base, then PRL held through sPRL2,
-* boosted, on Ethereum and Base.
+* The voting power sources of the Snapshot space `parallel-protocol.eth`, in its order: sPRL votes
+* on Ethereum and Base, then PRL held through sPRL2V2, boosted, on Ethereum and Base. Proposals
+* imported from Snapshot froze these.
 */
-const PARALLEL_VOTING_POWER_SOURCES = [
+const SNAPSHOT_SPACE_SOURCES = [
 	{
 		id: "sprl-ethereum",
 		strategy: "erc20-votes",
@@ -1223,8 +1262,18 @@ const PARALLEL_VOTING_POWER_SOURCES = [
 			decimals: 18
 		}
 	},
-	prlInSprl2("prl-in-sprl2-ethereum", mainnet.id),
-	prlInSprl2("prl-in-sprl2-base", base.id)
+	prlInSprl2("prl-in-sprl2-ethereum", mainnet.id, "sPRL2V2"),
+	prlInSprl2("prl-in-sprl2-base", base.id, "sPRL2V2")
+];
+/**
+* The voting power sources of Parallel governance: the Snapshot space's, then PRL held through
+* sPRL2V3, boosted the same way. Both sPRL2 vaults count while holders move from sPRL2V2 to
+* sPRL2V3.
+*/
+const PARALLEL_VOTING_POWER_SOURCES = [
+	...SNAPSHOT_SPACE_SOURCES,
+	prlInSprl2("prl-in-sprl2v3-ethereum", mainnet.id, "sPRL2V3"),
+	prlInSprl2("prl-in-sprl2v3-base", base.id, "sPRL2V3")
 ];
 
 //#endregion
@@ -1245,7 +1294,8 @@ const VOTING_POWER_SOURCE_REGISTRY = [...PARALLEL_VOTING_POWER_SOURCES, ...RETIR
 //#region src/voting-power/proposal-sources.ts
 /**
 * What decides a source's voting power, as one string: the strategy, the chain, then its contracts
-* and multiplier.
+* and multiplier. An sPRL2 source stored without a Vault (Snapshot's strategies among them) reads
+* its pool through Balancer's.
 */
 const fingerprint = (...parts) => parts.join("|").toLowerCase();
 const address$1 = z.object({ address: z.string() });
@@ -1268,7 +1318,7 @@ const storedSourceSchema = z.union([
 			}),
 			multiplier: z.number()
 		})
-	}).transform(({ name, network, params }) => fingerprint(name, Number(network), params.PRL.address, params.sPRL2.address, params.balancerV3.bpt, params.balancerV3.router, params.multiplier)),
+	}).transform(({ name, network, params }) => fingerprint(name, Number(network), params.PRL.address, params.sPRL2.address, params.balancerV3.bpt, params.balancerV3.router, BALANCER_V3_VAULT_ADDRESS, params.multiplier)),
 	z.object({
 		strategy: z.literal("erc20-votes"),
 		chainId: z.number(),
@@ -1281,8 +1331,9 @@ const storedSourceSchema = z.union([
 		sPRL2: address$1,
 		balancerPool: z.string(),
 		balancerRouter: z.string(),
+		balancerVault: z.string().default(BALANCER_V3_VAULT_ADDRESS),
 		multiplier: z.number()
-	}).transform((source) => fingerprint(source.strategy, source.chainId, source.prl.address, source.sPRL2.address, source.balancerPool, source.balancerRouter, source.multiplier))
+	}).transform((source) => fingerprint(source.strategy, source.chainId, source.prl.address, source.sPRL2.address, source.balancerPool, source.balancerRouter, source.balancerVault, source.multiplier))
 ]);
 const storedSourcesSchema = z.array(storedSourceSchema);
 const SOURCE_OF_FINGERPRINT = new Map(VOTING_POWER_SOURCE_REGISTRY.map((source) => [storedSourceSchema.parse(source), source]));
@@ -1344,6 +1395,7 @@ const sprlSourceSchema = z.union([z.object({
 	sPRL2: params.sPRL2,
 	balancerPool: params.balancerV3.bpt,
 	balancerRouter: params.balancerV3.router,
+	balancerVault: BALANCER_V3_VAULT_ADDRESS,
 	multiplier: params.multiplier
 }))]);
 const balanceStrategySchema = z.union([z.object({
