@@ -6,7 +6,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 
-//#region src/config/votes.config.ts
+// src/config/votes.config.ts
 const DAY = 86400;
 /**
 * The limits of the Snapshot space `parallel-protocol.eth`, kept so that its authors and voters
@@ -47,8 +47,7 @@ const VOTES_CONFIG = {
 	}
 };
 
-//#endregion
-//#region src/recount/archive-values.ts
+// src/recount/archive-values.ts
 const toUnixSeconds = (date) => Math.floor(date.getTime() / 1e3);
 /** What a ballot of ours can sign as its choice: a choice number, or weights by choice number. */
 const ballotChoiceSchema = z.union([z.number(), z.record(z.string(), z.number())]);
@@ -66,8 +65,7 @@ const sameJson = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canon
 */
 const isSameNumber = (a, b) => Math.abs(a - b) <= Math.abs(b) * 1e-15;
 
-//#endregion
-//#region src/tally/tally-proposal.ts
+// src/tally/tally-proposal.ts
 function isSingleChoice(choice, choicesCount) {
 	return typeof choice === "number" && Number.isInteger(choice) && choice >= 1 && choice <= choicesCount;
 }
@@ -176,8 +174,7 @@ function isInVotingPeriod(time, { start, end }) {
 	return start <= time && time <= end;
 }
 
-//#endregion
-//#region src/acceptance/message-limits.ts
+// src/acceptance/message-limits.ts
 const { signedTimestampWindow, limits } = VOTES_CONFIG;
 const encoder = new TextEncoder();
 /** Code points, as Snapshot's JSON schema counts them: an emoji is one character. */
@@ -190,8 +187,7 @@ function firstBrokenRule(rules, input) {
 	return rules.find(([, isBroken]) => isBroken(input))?.[0];
 }
 
-//#endregion
-//#region src/acceptance/check-ballot-acceptance.ts
+// src/acceptance/check-ballot-acceptance.ts
 const isNotAfterLatest = ({ id, ballot, latestBallot }) => latestBallot !== null && !isLaterBallot({
 	id,
 	signedTimestamp: ballot.timestamp
@@ -247,8 +243,7 @@ function checkBallotAcceptance(input) {
 	};
 }
 
-//#endregion
-//#region src/receipts/vote-receipt.ts
+// src/receipts/vote-receipt.ts
 /**
 * The text the api signs as the receipt of a message: its id (`voteMessageId`) and the time the api
 * received it, in Unix seconds.
@@ -272,8 +267,7 @@ async function verifyReceipt({ receipt, signature, signer }) {
 	}
 }
 
-//#endregion
-//#region src/voting-power/block-index.ts
+// src/voting-power/block-index.ts
 /** The closest known blocks on each side of where `isAfter` turns true, below the head. */
 function closestKnown(known, top, isAfter) {
 	let low;
@@ -382,8 +376,7 @@ function createBlockIndex(client) {
 	};
 }
 
-//#endregion
-//#region src/recount/delegate-registry.ts
+// src/recount/delegate-registry.ts
 /**
 * Snapshot's DelegateRegistry: the delegations the Mimo era's `delegation` strategy reads. Same
 * address on Ethereum, Polygon and Fantom; nothing is logged before its deployment block.
@@ -546,8 +539,7 @@ function delegateRegistryReader(client, chainId) {
 	};
 }
 
-//#endregion
-//#region src/recount/recount-cache.ts
+// src/recount/recount-cache.ts
 function createRecountCache() {
 	const indexes = /* @__PURE__ */ new Map();
 	const registries = /* @__PURE__ */ new Map();
@@ -573,8 +565,7 @@ function createRecountCache() {
 	};
 }
 
-//#endregion
-//#region src/signatures/envelope-state.ts
+// src/signatures/envelope-state.ts
 /**
 * Whether a message's signed envelope can be checked: `stored`, `pending` while it is still to
 * fetch, or `lost` when no copy of it is left. A stored status whose message or signature is gone
@@ -586,8 +577,7 @@ function envelopeStateOf({ envelopeStatus, signedMessage, signature }) {
 	return "stored";
 }
 
-//#endregion
-//#region src/messages/redacted-message-id.ts
+// src/messages/redacted-message-id.ts
 /** What EIP-712 signs for a string: the keccak256 of its UTF-8 bytes. */
 function textHash(text) {
 	return keccak256(toHex(text));
@@ -633,8 +623,7 @@ function redactedMessageId(typedData, redactions) {
 	]));
 }
 
-//#endregion
-//#region src/messages/vote-messages.types.ts
+// src/messages/vote-messages.types.ts
 const VOTE_ENVIRONMENTS = [
 	"production",
 	"preview",
@@ -705,8 +694,7 @@ const BALLOT_TYPES = { Ballot: [
 	}
 ] };
 
-//#endregion
-//#region src/messages/vote-messages.ts
+// src/messages/vote-messages.ts
 const VOTE_DOMAIN_NAME = "Parallel Votes";
 /**
 * The EIP-712 domain of the votes in `environment`. A message signed for a preview or a local api
@@ -769,8 +757,7 @@ function buildBallotTypedData(domain, ballot) {
 	};
 }
 
-//#endregion
-//#region src/recount/parallel-envelopes.ts
+// src/recount/parallel-envelopes.ts
 const KNOWN_DOMAINS = VOTE_ENVIRONMENTS.map(voteDomain);
 const envelopeSchema = z.object({
 	domain: z.object({
@@ -851,8 +838,7 @@ function parallelBallotContent(ballot, proposalId, domain) {
 	return ofId(ballot.id, redactedMessageId(typedData, ballot.redactions));
 }
 
-//#endregion
-//#region src/voting-power/compute-voting-power.ts
+// src/voting-power/compute-voting-power.ts
 /** The 80PRL/20WETH pool is counted as if it were all PRL, as the Snapshot strategy does. */
 const PRL_POOL_EXTRAPOLATION = 1.25;
 /**
@@ -896,8 +882,7 @@ function toNumber(value, decimals) {
 	return Number.parseFloat(formatUnits(value, decimals));
 }
 
-//#endregion
-//#region src/voting-power/find-block-at-timestamp.ts
+// src/voting-power/find-block-at-timestamp.ts
 /**
 * Finds the last block mined at or before `timestamp`: the block whose state a vote reads.
 *
@@ -911,8 +896,7 @@ function findBlockAtTimestamp(client, timestamp) {
 	return createBlockIndex(client).lastAtOrBefore(timestamp);
 }
 
-//#endregion
-//#region src/voting-power/multicall-batch.ts
+// src/voting-power/multicall-batch.ts
 /**
 * viem splits a multicall into requests of 1,024 bytes of calldata by default: 28 `balanceOf`, 15
 * `getPastVotes`. A recount reads hundreds of holders at once; 32 KiB keeps each request near a
@@ -920,8 +904,7 @@ function findBlockAtTimestamp(client, timestamp) {
 */
 const MULTICALL_BATCH_BYTES = 32768;
 
-//#endregion
-//#region src/voting-power/read-voting-power-inputs.ts
+// src/voting-power/read-voting-power-inputs.ts
 const VOTES_ABI = parseAbi(["function getPastVotes(address account, uint256 timepoint) view returns (uint256)"]);
 /**
 * A Balancer v3 Vault (Balancer's own, or FrontierFi's) keeps answering a pool's balances and BPT
@@ -1067,8 +1050,7 @@ async function prlForOneBpt(client, source, block) {
 	return prlBalance * 10n ** BigInt(source.sPRL2.decimals) / bptSupply;
 }
 
-//#endregion
-//#region src/recount/recount-balance-power.ts
+// src/recount/recount-balance-power.ts
 /** Multicall3 is used from the block it was deployed at; balances before it are read one by one. */
 const CHAINS = Object.fromEntries([
 	mainnet,
@@ -1138,14 +1120,12 @@ async function readBalancePower(params) {
 	return new Map(voters.map((voter, index) => [voter, perStrategy.reduce((sum, values) => sum + (values[index] ?? 0), 0)]));
 }
 
-//#endregion
-//#region ../core/src/config/addresses/create-address-map.ts
+// ../core/src/config/addresses/create-address-map.ts
 function createAddressMap(map) {
 	return map;
 }
 
-//#endregion
-//#region ../core/src/config/addresses/parallel-tokens.ts
+// ../core/src/config/addresses/parallel-tokens.ts
 /**
 * The Parallel tokens, apart from the other addresses: the public vote recount bundles this module
 * and must carry nothing else.
@@ -1200,8 +1180,7 @@ const FRONTIER_ROUTER_ADDRESS = createAddressMap({
 	[base.id]: "0xB3C45499aa0ad2fF5d586E7d473C75d5781c557B"
 });
 
-//#endregion
-//#region src/voting-power/parallel-voting-power-sources.ts
+// src/voting-power/parallel-voting-power-sources.ts
 const SPRL2_MULTIPLIER = 2.5;
 /** An sPRL2 vault and the Balancer v3 pool, router and Vault its shares are 1:1 with. */
 const SPRL2_VAULTS = {
@@ -1276,8 +1255,7 @@ const PARALLEL_VOTING_POWER_SOURCES = [
 	prlInSprl2("prl-in-sprl2v3-base", base.id, "sPRL2V3")
 ];
 
-//#endregion
-//#region src/voting-power/voting-power-source-registry.ts
+// src/voting-power/voting-power-source-registry.ts
 /**
 * A source taken out of PARALLEL_VOTING_POWER_SOURCES moves here unchanged (same id, contracts and
 * multiplier) and stays forever: proposals that froze it are matched on those values, and keep
@@ -1290,8 +1268,7 @@ const RETIRED_VOTING_POWER_SOURCES = [];
 */
 const VOTING_POWER_SOURCE_REGISTRY = [...PARALLEL_VOTING_POWER_SOURCES, ...RETIRED_VOTING_POWER_SOURCES];
 
-//#endregion
-//#region src/voting-power/proposal-sources.ts
+// src/voting-power/proposal-sources.ts
 /**
 * What decides a source's voting power, as one string: the strategy, the chain, then its contracts
 * and multiplier. An sPRL2 source stored without a Vault (Snapshot's strategies among them) reads
@@ -1352,8 +1329,7 @@ function proposalSources(strategies) {
 	return sources.every((source) => source !== void 0) ? sources : null;
 }
 
-//#endregion
-//#region src/recount/voting-power-plan.ts
+// src/recount/voting-power-plan.ts
 /** Snapshot's own default: a delegation strategy reads the delegations of the proposal's space. */
 const SPACE = "parallel-protocol.eth";
 /**
@@ -1456,8 +1432,7 @@ function votingPowerPlanOf(strategies) {
 	return { kind: "unsupported" };
 }
 
-//#endregion
-//#region src/recount/recount-voting-power.ts
+// src/recount/recount-voting-power.ts
 const clientsById = (clients) => Object.fromEntries([
 	[mainnet.id, clients.ethereum],
 	[base.id, clients.base],
@@ -1586,8 +1561,7 @@ async function recountVotingPower(archive, clients, cache) {
 	return plan.kind === "sources" ? recountSources(archive, plan.sources, reading) : recountBalances(archive, plan.strategies, reading);
 }
 
-//#endregion
-//#region src/recount/snapshot-envelopes.ts
+// src/recount/snapshot-envelopes.ts
 /** The Snapshot space of Parallel governance, under its name before and after the rename. */
 const SNAPSHOT_SPACES = ["parallel-protocol.eth", "mimo.eth"];
 const SNAPSHOT_DOMAIN = {
@@ -1813,8 +1787,7 @@ function snapshotProposalContent(proposal) {
 	return bound(sameAddress(message.from, proposal.author) && isProposalOf(message, proposal), digest);
 }
 
-//#endregion
-//#region src/signatures/check-signed-hash.ts
+// src/signatures/check-signed-hash.ts
 /**
 * A wallet's own answer to whether it signed a hash: EIP-1271 `isValidSignature(bytes32, bytes)`,
 * then the draft `isValidSignature(bytes, bytes)` that Safes before 1.3 answer and Snapshot still
@@ -1924,8 +1897,7 @@ async function checkSignedHash(signed, contractChecks) {
 	return { ok: false };
 }
 
-//#endregion
-//#region src/recount/verify-signed-hash.ts
+// src/recount/verify-signed-hash.ts
 async function* lazily(contractChecks) {
 	yield* await contractChecks();
 }
@@ -1955,8 +1927,7 @@ async function verifySignedHash(signed, contractChecks) {
 	};
 }
 
-//#endregion
-//#region src/recount/recount-signatures.ts
+// src/recount/recount-signatures.ts
 /**
 * Where the contract signatures of an archive are checked. Snapshot checked them on Ethereum at
 * its head when the message arrived: the block at the time of receipt holds the owners a wallet
@@ -2061,8 +2032,7 @@ async function recountBallotSignature(ballot, proposal, domain, context) {
 	return verdictOf$1(ballot.voter, ballot, content, isImported, context);
 }
 
-//#endregion
-//#region src/recount/recount-proposal.ts
+// src/recount/recount-proposal.ts
 /**
 * The intake rules of ours, replayed in the order the api received the ballots. Imported ballots
 * passed Snapshot's sequencer, whose state at the time is not in the archive.
@@ -2204,8 +2174,7 @@ async function recountProposal({ archive, clients, receiptSigner, cache = create
 	};
 }
 
-//#endregion
-//#region ../api-contract/src/wire.ts
+// ../api-contract/src/wire.ts
 /**
 * Codecs between JSON (the api's requests and answers, and the documents it pins to IPFS) and the
 * values the code works with. The api, its client and the recount decode the JSON strings into
@@ -2248,8 +2217,7 @@ const HEX_JSON = {
 const hex = z.custom(isHex, { error: "Invalid hex string" }).meta(HEX_JSON);
 const signature = z.custom(isHex, { error: "Invalid signature" }).meta(HEX_JSON);
 
-//#endregion
-//#region ../api-contract/src/votes-receipt.ts
+// ../api-contract/src/votes-receipt.ts
 /**
 * The api's answer to an accepted proposal or ballot, apart from the intake's other shapes: the
 * public vote recount bundles this module, and must carry nothing else of the api.
@@ -2266,8 +2234,7 @@ const voteMessageResponseSchema = z.object({
 	receipt: signature
 });
 
-//#endregion
-//#region ../api-contract/src/votes-archive.ts
+// ../api-contract/src/votes-archive.ts
 /**
 * The documents a vote leaves on IPFS and the shapes they hold, apart from the routes' other I/O:
 * the public vote recount bundles this module, and must carry nothing else of the api.
@@ -2464,8 +2431,7 @@ const voteArchiveResponseSchema = z.object({
 	moderation: z.array(voteArchivedModerationSchema).default([])
 });
 
-//#endregion
-//#region ../api-contract/src/votes-index.ts
+// ../api-contract/src/votes-index.ts
 /**
 * The documents of the votes index, as published and as the public recount reads them: this module
 * is bundled into that recount, so it carries nothing else.
@@ -2504,8 +2470,7 @@ const votesIndexSchema = z.object({
 	votes: z.array(votesIndexEntrySchema)
 });
 
-//#endregion
-//#region src/index-record/votes-index-record.ts
+// src/index-record/votes-index-record.ts
 /**
 * The ENS name whose text record points to the latest index of closed votes: from it alone, anyone
 * finds every vote's archive, then recounts it, without our website or api.
@@ -2527,8 +2492,7 @@ function parseVotesIndexRecord(value) {
 	return cid ? { cid } : null;
 }
 
-//#endregion
-//#region cli/content-cid.ts
+// cli/content-cid.ts
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 /** The bytes of a multibase base32 string (`b…`, RFC 4648 lowercase, no padding). */
 function base32Bytes(text) {
@@ -2568,8 +2532,7 @@ function checkContentCid(cid, bytes) {
 	return "verified";
 }
 
-//#endregion
-//#region cli/load-archive.ts
+// cli/load-archive.ts
 /** CIDv0 (`Qm…`, base58) and CIDv1 in base32 (`b…`), the two forms gateways serve. */
 const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{50,})$/;
 const PROPOSAL_ID = /^0x[0-9a-fA-F]{64}$/;
@@ -2654,8 +2617,7 @@ async function loadArchive(args, io) {
 	return archive;
 }
 
-//#endregion
-//#region cli/recount-args.ts
+// cli/recount-args.ts
 const USAGE = `Usage: votes-recount <archive> --eth-rpc <url> --base-rpc <url> [options]
 
   <archive>                 an archive file, the CID of an archive (read through --gateway),
@@ -2747,8 +2709,7 @@ function parseRecountArgs(argv) {
 	};
 }
 
-//#endregion
-//#region cli/recount-clients.ts
+// cli/recount-clients.ts
 /**
 * A public Fantom node takes about 25 s to answer the DelegateRegistry's logs since its
 * deployment. viem's 10 s default would time out, retry it six times, then narrow the range.
@@ -2776,8 +2737,7 @@ function recountClients(nodes, retryCount) {
 	};
 }
 
-//#endregion
-//#region cli/format-recount.ts
+// cli/format-recount.ts
 const CHAIN_NAMES = Object.fromEntries([
 	mainnet,
 	base,
@@ -2830,8 +2790,7 @@ function formatRecount(report) {
 /** JSON of a report, block numbers as strings. */
 const reportJson = (value) => JSON.stringify(value, (_key, entry) => typeof entry === "bigint" ? entry.toString() : entry, 2);
 
-//#endregion
-//#region src/recount/archive-receipt.ts
+// src/recount/archive-receipt.ts
 /**
 * Whether a voter's receipt was signed by the api's receipt key (`signer`), and whether the archive
 * holds the message it names, received at the same time. A receipt signed by the api but missing
@@ -2850,8 +2809,7 @@ async function checkReceiptInArchive({ archive, receipt, signature, signer }) {
 	};
 }
 
-//#endregion
-//#region cli/voter-receipt.ts
+// cli/voter-receipt.ts
 /**
 * A voter's or an author's receipt, the api's JSON answer to their ballot or proposal, checked
 * against the receipt key and looked up in the archive. A ballot's is also looked up in the
@@ -2894,8 +2852,7 @@ const voterReceiptText = (receipt) => [
 	countedText(receipt.isCounted)
 ].join(" ");
 
-//#endregion
-//#region cli/recount-output.ts
+// cli/recount-output.ts
 const EXIT_CODES = {
 	confirmed: 0,
 	mismatch: 1,
@@ -2915,8 +2872,7 @@ function recountOutput({ report, receipt, isJson }) {
 	};
 }
 
-//#endregion
-//#region cli/votes-recount.ts
+// cli/votes-recount.ts
 /**
 * The ENS record is read on the Ethereum node the recount was given, through the universal
 * resolver, as any ENS reader does.
@@ -2964,5 +2920,4 @@ main(process.argv.slice(2)).then((code) => process.exit(code), (error) => {
 	process.exit(EXIT_CODES.error);
 });
 
-//#endregion
 export {  };
