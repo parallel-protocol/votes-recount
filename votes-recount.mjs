@@ -2201,7 +2201,7 @@ const dateParam = z.codec(z.string().refine((value) => !Number.isNaN(new Date(va
 * `z.custom` has no JSON Schema of its own; the `.meta()` gives the OpenAPI documents the wire
 * type.
 */
-const address = z.custom((value) => isAddress(value), { error: "Invalid address" }).meta({
+const address = z.custom((value) => typeof value === "string" && isAddress(value), { error: "Invalid address" }).meta({
 	type: "string",
 	pattern: "^0x[0-9a-fA-F]{40}$"
 });
